@@ -204,11 +204,21 @@ HOME="$d" USERPROFILE="$d" php -d zend.exception_ignore_args=1 beacon.phar exec 
 
 Array/hash arguments to `beacon exec` use **one bracket with
 comma-separated `key:value` pairs** — confirmed directly in beacon's own
-README (`beacon e user_add_user "newuser" "newpassword" "some new user"
-'[imap:1,smtp:1]'`). **Not** one bracket per key
+README (`'[imap:1,smtp:1]'`, the last argument of its `user_add_user`
+example). **Not** one bracket per key
 (`[key1:val1][key2:val2]`) — that was tried once in a real
 implementation built on this skill and was wrong; it was caught by a post-write re-read-and-diff check, since a
 partial-looking success is not proof the call did only what was intended).
+
+Don't copy that README example whole. It has the new user's password as an
+argument, and every argument of `beacon exec` stands in the command, like the
+key would with `--key`. For a call that needs a password, read the password
+inside the process and send the request body on standard input, the way
+`examples/authkey-soap-call.js` handles the key. That example sends no
+arguments, so for a nested one do the read-only check and the re-read in the
+next paragraph. Screen the reply for the password as well as the key before
+printing any of it. Escape the password for XML in the body, and look for
+both forms in the reply.
 
 If you truly cannot get `beacon` running (no PHP runtime available
 anywhere, e.g.), see `examples/authkey-soap-call.js` in this repo for a
