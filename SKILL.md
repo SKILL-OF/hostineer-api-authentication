@@ -15,7 +15,8 @@ Hostineer Launchpad API Keys is explicitly a prohibited destination, even in an
 already-authenticated browser. Do not open, enumerate, copy, accessibility-tree
 read, screenshot, clipboard-read, log, or scrape a credential display surface.
 
-Use a secret name, a masked workflow input, or a sealed stdin handoff instead.
+Use a secret name, a masked workflow input, a sealed stdin handoff, or an
+encrypted file instead.
 For provider-key rotation, `Agents-Of/Hostineer.com` owns the concrete
 `scripts/rotate-hostineer-api-key.mjs` operation: it creates a replacement,
 updates the named GitHub secret without echoing it, verifies the replacement,
@@ -36,6 +37,9 @@ directly to the SOAP endpoint URL.
 ```
 https://<host>:2083/soap?authkey=<key>
 ```
+
+Never type this URL with a real key into a command: session logs keep the
+whole command. `beacon` and the example script below build it for you.
 
 ## How this was found
 
@@ -165,20 +169,37 @@ yourself is the intended path, on any machine, every time:
 ```bash
 # One file, ~10MB, bundles all its own PHP dependencies (guzzle,
 # symfony/console, etc.) -- no composer, no build step, no admin/root
-# rights needed. Only real requirement: PHP 7.4+ or 8.x.
+# rights needed. Only real requirements: PHP 7.4+ or 8.x, with its soap
+# extension (check: php -m | grep -i soap).
 curl -sL -o beacon.phar https://raw.githubusercontent.com/apisnetworks/beacon/master/beacon.phar
-php beacon.phar exec --key=<your-api-key> common_get_uptime
+php beacon.phar show
+
+# Never put the key in the command itself, as --key=<key> or KEY=<key>: shell
+# histories and agent session logs keep the whole command. Decrypt it straight
+# into a private temporary folder, and remove that folder in the same script.
+# The folder also stands in for the home folder, because the first successful
+# `beacon exec` saves the key it used, readable, in ~/.beacon/beacon.key.
+# PHP leaves the arguments out of a crash report with the setting below. Without
+# it, such a report can show the first digits of the key.
+( umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf -- "${d:?}"' EXIT; mkdir "$d/.beacon"
+  age --decrypt -i <age-identity-file> -o "$d/key" <encrypted-key.age> &&
+  HOME="$d" USERPROFILE="$d" php -d zend.exception_ignore_args=1 beacon.phar exec --endpoint=https://<host>:2083/soap --keyfile="$d/key" common_get_uptime )
 ```
 
 **`beacon` does not require SSH access to the target account, and does not
 need to run "on the box."** It supports full remote operation against any
 endpoint, authenticated with the exact same `authkey` this whole skill is
-about — via `--endpoint <url>` and `--key <key>` (or `--keyfile <path>` to
-keep the key out of argv/process listings, the same discipline you'd apply
-to any other secret):
+about — via `--endpoint <url>` and `--keyfile <path>`. It also has a
+`--key <key>` option: don't use it, because the key would then stand in the
+command, in process listings and in every log that keeps the command. Set
+`HOME` (`USERPROFILE` on Windows) to a throwaway folder as above, or beacon
+leaves a readable copy of the key in `~/.beacon/beacon.key`. Don't add `-vv`
+or `-vvv` either: after a fault, `beacon` can print the request headers, and
+the key is in them:
 
 ```bash
-php beacon.phar exec --endpoint=https://<host>:2083/soap --keyfile=/path/to/keyfile --format=json mysql_list_users
+# Inside the same parentheses as above, where $d is set.
+HOME="$d" USERPROFILE="$d" php -d zend.exception_ignore_args=1 beacon.phar exec --endpoint=https://<host>:2083/soap --keyfile="$d/key" --format=json mysql_list_users
 ```
 
 Array/hash arguments to `beacon exec` use **one bracket with

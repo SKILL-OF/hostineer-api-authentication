@@ -21,7 +21,7 @@ https://<host>:2083/soap?authkey=<key>
 
 Do not browse to any page that could normally render a plaintext credential.
 Hostineer Launchpad API Keys is specifically prohibited. Credentials must move
-only as masked workflow inputs or sealed stdin handoffs; they are never a page
+only as masked workflow inputs, sealed stdin handoffs or encrypted files; they are never a page
 to inspect, a terminal value to print, or a log field. The generic provider
 rotation operation lives in
 [`Agents-Of/Hostineer.com`](https://github.com/Agents-Of/Hostineer.com): it
