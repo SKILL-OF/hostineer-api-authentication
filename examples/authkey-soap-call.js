@@ -8,28 +8,42 @@
  * Adapt HOSTINEER_ENDPOINT, the SOAP method/body, and how you obtain
  * apiKey to your own use case.
  *
+ * The key arrives encrypted with age (https://github.com/FiloSottile/age) and
+ * is decrypted inside this process. Never write the key itself into a command,
+ * as an argument or as KEY=<key> in front of it: shell histories and agent
+ * session logs keep the whole command.
+ *
  * Usage:
  *   HOSTINEER_ENDPOINT=https://<host>:2083/soap \
- *   HOSTINEER_API_KEY=<key> \
- *   node authkey-soap-call.js
+ *   node authkey-soap-call.js <encrypted-key.age> <age-identity-file> [method]
  */
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 
 const endpoint = process.env.HOSTINEER_ENDPOINT;
-const apiKey = process.env.HOSTINEER_API_KEY;
+const [encryptedKeyPath, identityPath] = process.argv.slice(2);
 
-if (!endpoint || !apiKey) {
-  console.error('Set HOSTINEER_ENDPOINT and HOSTINEER_API_KEY.');
+if (!endpoint || !encryptedKeyPath || !identityPath) {
+  console.error('Set HOSTINEER_ENDPOINT, and give the encrypted key and the age identity file.');
+  process.exit(1);
+}
+
+// age writes the plaintext to a pipe that only this process reads.
+const decrypted = spawnSync('age', ['--decrypt', '-i', identityPath, encryptedKeyPath], {
+  encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
+});
+const apiKey = decrypted.status === 0 ? decrypted.stdout.trim() : '';
+if (!apiKey) {
+  console.error('The key could not be decrypted.');
   process.exit(1);
 }
 
 // Any read-only, zero-argument method is a safe way to prove auth works
 // before building a real call. common_get_uptime is a reasonable default,
 // but confirm the method actually exists on the target account first.
-const soapMethod = process.argv[2] || 'common_get_uptime';
+const soapMethod = process.argv[4] || 'common_get_uptime';
 
 const soapRequest = `<?xml version="1.0" encoding="UTF-8"?>
 <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
@@ -53,25 +67,41 @@ try {
     fs.writeSync(fd,
       `url = "${endpointWithAuth}"\n` +
       `header = "Content-Type: text/xml; charset=utf-8"\n` +
-      `header = "SOAPAction: http://apnscp.com/namespaces/apnscp#${soapMethod}"\n`
+      `header = "SOAPAction: http://apnscp.com/namespaces/apnscp#${soapMethod}"\n` +
+      'write-out = "\\n%{http_code}"\n'
     );
   } finally {
     fs.closeSync(fd);
   }
 
-  const response = execSync(
-    `curl -s -X POST -K "${curlConfigPath}" --data-binary @-`,
-    { input: soapRequest, encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 }
+  // -q skips ~/.curlrc, and curl's messages are dropped: one "verbose" line in
+  // that file would print the whole URL, key included.
+  const output = execSync(
+    `curl -q -s -X POST -K "${curlConfigPath}" --data-binary @-`,
+    { input: soapRequest, encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'] }
   );
+
+  const response = output.slice(0, output.lastIndexOf('\n'));
+  const httpStatus = output.slice(output.lastIndexOf('\n') + 1);
 
   // Never blindly echo the response: not every apnscp installation's fault
   // handling has been verified not to echo request context back. Confirm
   // it doesn't contain the key before printing anything from it.
-  const responseIsCleanOfKey = !response.includes(apiKey);
+  const bare = (text) => text.replace(/%2d|[\s-]/gi, '').toLowerCase();
+  // Part of the key counts too: a message can cut the URL short.
+  const key = bare(apiKey);
+  const answer = bare(response);
+  let responseIsCleanOfKey = !answer.includes(key);
+  for (let i = 0; i + 12 <= key.length; i++) {
+    if (answer.includes(key.slice(i, i + 12))) responseIsCleanOfKey = false;
+  }
   const isNonAuthFault = /Fault/i.test(response) && !new RegExp(`${soapMethod}Response`, 'i').test(response);
 
   if (!responseIsCleanOfKey) {
     console.log('Response withheld: it appears to contain the API key. Response length:', response.length, 'bytes.');
+  } else if (['401', '403'].includes(httpStatus)) {
+    console.log(`Refused: HTTP ${httpStatus}. The key was not accepted.`);
+    process.exitCode = 1;
   } else if (isNonAuthFault) {
     // A SOAP fault here (e.g. "Missing parameter", "Unknown method") means
     // authentication SUCCEEDED and you've reached real method processing --
@@ -80,10 +110,17 @@ try {
     // SOAP envelope comes back at all.
     console.log('Got a SOAP fault (see below) -- if it is about the method/params rather than credentials, auth worked fine:');
     console.log(response);
+  } else if (!new RegExp(`${soapMethod}Response`, 'i').test(response)) {
+    console.log(`This is no answer to ${soapMethod} (HTTP ${httpStatus}), so it doesn't show whether the key works. Response length:`, response.length, 'bytes.');
+    process.exitCode = 1;
   } else {
     console.log('Authenticated. Response:');
     console.log(response);
   }
+} catch (e) {
+  // The error object holds curl's output, and that can hold the key.
+  console.error(`The call failed (curl exit code ${e.status ?? 'unknown'}).`);
+  process.exitCode = 1;
 } finally {
   if (curlConfigPath) {
     try {
